@@ -1,7 +1,8 @@
 
 SELECT dbt_mev.* 
 FROM dbt.macro_economic_scenarios AS dbt_mev
-WHERE dbt_mev.scenario_date = '2026-08-31'::DATE;
+WHERE dbt_mev.scenario_date = '2026-09-30'::DATE
+and tnc_country = 'NLD';
 
 
 

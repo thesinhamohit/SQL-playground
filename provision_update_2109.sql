@@ -904,6 +904,68 @@ WHERE old_v3.reportdate = '2026-08-31'
 ORDER BY old_v3.legalentity, old_v3.itemno;
 
 
+SELECT 
+    old_v3.reporting_date,
+    old_v3.borrower_identifier,
+    old_v3.loan_identifier,
+    
+    -- Stage comparison
+    old_v3.stage AS old_stage,
+    new_v3.stage AS new_stage,
+    
+    -- The new reason column to explain the migration
+    new_v3.ifrs_stage_reason AS new_stage_reason,
+    
+    -- EAD comparison (OnBalance_EAD + OffBalance_EAD)
+    (COALESCE(old_v3.ead, 0) + COALESCE(old_v3.undrawn_loanpart::decimal(10,2), 0)) AS old_ead,
+    (COALESCE(new_v3.ead, 0) + COALESCE(new_v3.undrawn_loanpart::decimal(10,2), 0)) AS new_ead,
+    
+    -- ECL comparison (ECL_On + ECL_Off)
+    (
+        COALESCE(old_v3.expected_credit_loss::float, 0) + 
+        (
+            (COALESCE(old_v3.one_year_pd, 0) / 100.0::float) * 
+            CASE 
+                WHEN COALESCE(old_v3.ead, 0) < 0 THEN 0.05 
+                ELSE COALESCE(old_v3.lgd_weighted, 0) / 100.0::float 
+            END * 
+            COALESCE(old_v3.undrawn_loanpart::decimal(10,2), 0)
+        )::decimal(10,2)
+    ) AS old_ecl,
+    
+    (
+        COALESCE(new_v3.expected_credit_loss::float, 0) + 
+        (
+            (COALESCE(new_v3.one_year_pd, 0) / 100.0::float) * 
+            CASE 
+                WHEN COALESCE(new_v3.ead, 0) < 0 THEN 0.05 
+                ELSE COALESCE(new_v3.lgd_weighted, 0) / 100.0::float 
+            END * 
+            COALESCE(new_v3.undrawn_loanpart::decimal(10,2), 0)
+        )::decimal(10,2)
+    ) AS new_ecl
+
+FROM credit_risk_playground.stg_mrt_neo_ifrs9_ecl_reporting_with_scenarios AS old_v3
+JOIN credit_risk_playground.stg_mrt_neo_ifrs9_ecl_reporting_with_scenarios_Sept26 AS new_v3
+    ON old_v3.loan_identifier = new_v3.loan_identifier
+    AND old_v3.borrower_identifier = new_v3.borrower_identifier
+    AND old_v3.reporting_date = new_v3.reporting_date
+    
+WHERE old_v3.reporting_date = '2026-07-31'
+  -- Isolates only the records where the stage is different
+  AND COALESCE(old_v3.stage, -1) <> COALESCE(new_v3.stage, -1)
+ORDER BY 1, 2, 3;
+
+
+credit_risk_playground.stg_mrt_neo_ifrs9_ecl_reporting_with_scenarios_Sept26
+
+select * from credit_risk_playground.mrt_insurance_flag
+where 1=1
+and nr_pers = '5617637'
+--and provided <> 'Yes'
+--and as_of_date <= '2026-05-31'
+
+
 select * from credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3_Sept26 
 where reportdate = '2026-08-31'
 limit 100;
