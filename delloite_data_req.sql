@@ -975,10 +975,10 @@ order by 1
 order by 1,2
 
 
-SELECT LEFT(loan_identifier, 7), property_identifier, loan_origination_date 
+SELECT LEFT(loan_identifier, 7), property_identifier, loan_origination_date::DATE 
 FROM credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
 WHERE pool_cut_off_date = '2026-09-30'
-  AND LEFT(loan_identifier, 7) IN ('2206648', '2228098', '2262207', '2266883', '2303207', '2303207')
+  AND LEFT(loan_identifier, 7) IN ('2193541', '2199015', '2206205')
 group by 1,2,3
 order by 1;
 
@@ -989,13 +989,13 @@ order by 1;
 SELECT *
 FROM credit_risk_playground.stg_mrt_neo_esme_raw
 WHERE pool_cut_off_date = '2026-09-30'
-  AND LEFT(loan_identifier, 7) IN ('2303207')
+  AND LEFT(loan_identifier, 7) IN ('2193541')
 order by property_identifier;
 
 select * from mo_collateral_collateral
-where loannumber = 2303207
+where loannumber = 2206205
 and ismaincollateral = 'T'
-and etl_updated = (select min(etl_updated) from mo_collateral_collateral where loannumber = 2303207)
+and etl_updated = (select min(etl_updated) from mo_collateral_collateral where loannumber = 2206205)
 limit 100;
 
 
@@ -1518,6 +1518,35 @@ select a.*, b.stage
 from credit_risk_playground.mrt_forbearance_records a
 left join credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3 b on a.loan_identifier = b.instrument_id
 where b.reportdate = '2026-09-30'
+
+
+
+SELECT reportdate, LEFT(instrument_id, 7) AS loan_id, itemno, stage
+FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
+WHERE reportdate >= '2026-08-31'
+AND stage = 2
+and instrument_id not like '%-%'
+GROUP BY 1,2,3,4
+order by 1,2
+
+select * from credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3 limit 100;
+
+
+SELECT DISTINCT(borrower_identifier) FROM credit_risk_playground.stg_mrt_neo_arrears_list
+WHERE pool_cut_off_Date = '2026-09-30'
+and months_in_arrears  = 'default'
+order by 1
+
+
+select borrower_identifier, pool_cut_off_Date, loan_identifier, account_status, arrears_balance, current_balance 
+FROM credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+WHERE borrower_identifier IN ('5389716', '5638173', '5580361')
+ORDER BY borrower_identifier, pool_cut_off_date
+
+
+
+
+
 
 
 
