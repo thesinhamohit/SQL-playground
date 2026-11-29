@@ -127,9 +127,6 @@ where not is_arrears_exclusion
 qualify row_number() over(partition by ba.loan_number order by ba.booking_month desc) = 1
 order by 1;
 
-SELECT distinct etl_updated FROM early_warning_arrear
-order by 1 desc
-
 
 --- Behavioral abnormalities
 --- bad behaviour, may only care about cases where arrears are greater than 100 but not sure yet
@@ -171,69 +168,6 @@ WHERE
     and ewa.etl_updated = (SELECT max(etl_updated) FROM public.early_warning_arrear)
     ) group by 1,2,3,4,5,6,7,8,9
     
-    
-    
-    SELECT MAX(etl_updated) 
-        FROM public.residential_real_estate_loan_nl 
-        WHERE DATE_TRUNC('month', etl_updated::DATE) = DATE_TRUNC('month', '2026-11-01'::DATE)
-        
-        
-           SELECT MAX(etl_updated) 
-        FROM public.early_warning_arrear 
-        WHERE DATE_TRUNC('month', etl_updated::DATE) = DATE_TRUNC('month', '2026-11-01'::DATE)
-        
- WITH report_dates AS (
-    -- Define your Point-in-Time anchor here
-    SELECT '2026-11-30'::DATE AS target_date 
-)
-SELECT
-    contract_number,
-    reason_for_arrears,
-    payment_behavior,
-    payment_arrangement_status,
-    date_determination_rent_out_financed_property,
-    date_determination_payment_holiday,
-    REPLACE(arrears_amount, ',', '.')::FLOAT AS arrears_amount,
-    ewa.etl_updated AS etl_updated_early_warning_arrear,
-    loan.etl_updated AS etl_updated_residential_real_estate_loan_nl,
-    MAX(reporting_date) AS latest_reporting_date
-FROM public.early_warning_arrear ewa
-CROSS JOIN report_dates r
-JOIN public.residential_real_estate_loan_nl loan
-    ON ewa.contract_number = loan.loan_identifier_number
-    -- 1. Point-in-Time: Get the absolute latest loan load ON OR BEFORE the target date
-    AND loan.etl_updated = (
-        SELECT MAX(etl_updated) 
-        FROM public.residential_real_estate_loan_nl 
-        WHERE etl_updated::DATE <= r.target_date
-    )
-WHERE 
-    -- 2. Point-in-Time: Get the absolute latest EWA load ON OR BEFORE the target date
-    ewa.etl_updated = (
-        SELECT MAX(etl_updated) 
-        FROM public.early_warning_arrear 
-        WHERE etl_updated::DATE <= r.target_date
-    )
-    -- 3. Point-in-Time: Look back 2 months strictly from your target_date
-    AND DATE_TRUNC('month', reporting_date::DATE) BETWEEN DATEADD('month', -2, DATE_TRUNC('month', r.target_date)) AND r.target_date
-    
-    AND UPPER(TRIM(account_status)) = 'PERF'
-    AND REPLACE(arrears_amount, ',', '.')::NUMERIC(10,2) > 100
-    AND ( 
-        -- Reason: Convert to UPPER to catch 'SLECHT BUDGETBEHEER'
-        UPPER(TRIM(reason_for_arrears)) = 'SLECHT BUDGETBEHEER'
-        OR
-        -- Behavior: Convert to UPPER to catch 'SLEPER'
-        UPPER(TRIM(payment_behavior)) = 'SLEPER'
-        OR
-        -- Use partial match with UPPER for the long string
-        UPPER(payment_behavior) LIKE 'R%'
-        OR
-        -- Arrangement: Convert to UPPER
-        UPPER(TRIM(payment_arrangement_status)) = 'BROKEN'
-    ) 
-GROUP BY 
-    1, 2, 3, 4, 5, 6, 7, 8, 9;
     
  -- SDDR
     
@@ -895,6 +829,113 @@ and borrower_identifier in (
 group by 1,2
 order by 1
 
-select * from early_warning_arrear limit 100;
+select * from early_warning_arrear 
+where reporting_date = '2026-10-01'
+limit 100;
+
+
+
+WITH payment_arrangements AS (
+    -- Stap 1: Filter alleen geldige records met een bekende startdatum
+    SELECT 
+        contract_number,
+        payment_arrangement_status,
+        payment_arrangement_start_date,
+        payment_arrangement_end_date,
+        reporting_date,
+        
+        -- Rangschik op meest recente reporting_date om de LAATSTE bekende status en data op te halen
+        ROW_NUMBER() OVER (
+            PARTITION BY contract_number 
+            ORDER BY reporting_date DESC
+        ) AS rn
+    FROM public.early_warning_arrear
+    WHERE payment_arrangement_start_date IS NOT NULL 
+      AND TRIM(payment_arrangement_start_date::varchar) <> ''
+),
+
+aggregated_unique_arrangements AS (
+    -- Stap 2: Tel het aantal UNIEKE startdata per contract_number
+    SELECT 
+        contract_number,
+        COUNT(DISTINCT payment_arrangement_start_date) AS total_unique_payment_arrangements_count
+    FROM payment_arrangements
+    GROUP BY contract_number
+    -- Filter out 1 or 2 payment arrangements (keep only 3 or more)
+    HAVING COUNT(DISTINCT payment_arrangement_start_date) >= 2
+)
+
+-- STAP 3: FINALE OUTPUT
+SELECT 
+    au.contract_number,
+    au.total_unique_payment_arrangements_count,
+    pa.payment_arrangement_status AS latest_payment_arrangement_status,
+    pa.payment_arrangement_start_date AS latest_payment_arrangement_start_date,
+    pa.payment_arrangement_end_date AS latest_payment_arrangement_end_date,
+    pa.reporting_date AS latest_reporting_date
+
+FROM aggregated_unique_arrangements au
+INNER JOIN payment_arrangements pa 
+    ON au.contract_number = pa.contract_number
+    AND pa.rn = 1  -- Pak de meest recente maandsnapshot voor de actuele status
+
+ORDER BY au.total_unique_payment_arrangements_count DESC, au.contract_number ASC;
+
+
+
+select LEFT(instrument_id , 7), stage, ifrs_stage_reason
+FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3_Nov26
+WHERE calc_date = '2026-09-30'
+and LEFT(instrument_id , 7) IN (
+    '2185742',
+    '2195354',
+    '2202345',
+    '2208061',
+    '2209368',
+    '2209541',
+    '2211716',
+    '2229879',
+    '2234397',
+    '2244565',
+    '2248139',
+    '2254394',
+    '2261592',
+    '2267629',
+    '2267969',
+    '2273078',
+    '2274839',
+    '2288496',
+    '2299157',
+    '2303905'
+)
+group by 1,2,3
+
+
+select * from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+ WHERE pool_cut_off_date = '2026-09-30'
+ and borrower_identifier IN (
+    '5423411',
+    '5446137',
+    '5463100',
+    '5476852',
+    '5480027',
+    '5480446',
+    '5485709',
+    '5529268',
+    '5540103',
+    '5564926',
+    '5573715',
+    '5588983',
+    '5606660',
+    '5621555',
+    '5622438',
+    '5635292',
+    '5639585',
+    '5672723',
+    '5704254',
+    '5712908'
+)
+
+
 
 

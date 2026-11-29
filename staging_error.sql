@@ -1,4 +1,4 @@
--- Consecutive months in arrear changes - updated_pd_counter.sql
+-- Consecutive months in arrear changes - updated_dpd_counter.sql
 -- Insurance related changes
 -- Bridging loan related changes
 -- removing manual 100 pd for specific loans
@@ -523,16 +523,7 @@ FROM credit_risk_playground.stg_mrt_neo_credit_risk_calculations_with_scenarios_
 WHERE 1=1
 --pool_cut_off_date = '2026-08-31'
 AND borrower_identifier IN (
-    '5700774',
-    '5597770',
-    '5446136',
-    '5665490',
-    '5470102',
-    '5622437',
-    '5638173',
-    '5476850',
-    '5480026',
-    '5485708'
+'5580361'
 )
 order by 2,1,3
 
@@ -540,5 +531,55 @@ order by 2,1,3
 select * from credit_risk_playground.stg_mrt_neo_ifrs9_ecl_reporting_with_scenarios_Nov26
 where borrower_identifier = '5700774'
 and reporting_date = '2026-07-31'
+
+select pool_cut_off_date, borrower_identifier, account_status, arrears_balance, current_balance
+from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+where 1=1
+--and borrower_identifier = '5389717'
+and LEFT(loan_identifier, 7) = '2261592'
+order by 1,2
+
+
+select count(loan_identifier) as num_loan, sum(current_balance) as sum_curr_bal
+from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+where pool_cut_off_date = '2026-10-31'
+
+
+select pool_cut_off_date, count(loan_identifier) as num_loan, sum(current_balance_adj) as sum_curr_bal
+from credit_risk_playground.stg_mrt_rabobank_raw_temp
+group by 1
+order by 1 DESC
+
+
+select * from public.early_warning_arrear limit 100;
+
+
+select * from treasury_vista_rrec limit 100;
+
+select * from credit_risk_playground.stg_mrt_neo_arrears_list
+where pool_cut_off_date = '2025-12-31'
+limit 100;
+
+select itemno, pd, stage, ifrs_stage_reason FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3_Nov26
+WHERE calc_date = '2025-12-31'
+AND stage = 3
+group by 1,2,3,4
+
+
+
+
+SELECT * FROM public.early_warning_arrear
+WHERE 
+    -- 1. Alleen de meest recente data snapshot
+    reporting_date = (SELECT MAX(reporting_date) FROM public.early_warning_arrear)
+    
+    -- 2. Alleen rijen waar een fraude datum is ingevuld (niet NULL en niet leeg)
+    AND date_request_budget_plan_income_and_expenses IS NOT NULL
+    
+SELECT * FROM credit_risk_playground.mrt_forbearance_records;
+
+
+
+
 
 
