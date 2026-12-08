@@ -625,19 +625,19 @@ WITH report_dates AS (
 
 base_selection AS (
     -- Replaces stg_pool_selection with the specific columns from the raw tape
-    SELECT 
-        pool_cut_off_date, 
+    SELECT
+        pool_cut_off_date,
         loan_identifier AS loan_id, -- Aliased to link with V3 and PR downstream
-        borrower_identifier, 
-        pool_identifier, 
-        account_status, 
-        arrears_balance, 
-        number_months_in_arrears, 
-        current_balance, 
+        borrower_identifier,
+        pool_identifier,
+        account_status,
+        arrears_balance,
+        number_months_in_arrears,
+        current_balance,
         deposit_amount
     FROM credit_risk_playground.stg_mrt_neo_esme_raw
     WHERE pool_cut_off_date::DATE = (SELECT target_date FROM report_dates)
-    AND pool_identifier = '310'
+      AND pool_identifier = '310'
 ),
 
 ranked_loan_parts AS (
@@ -653,20 +653,26 @@ ranked_loan_parts AS (
 ),
 
 clean_loan_level_data AS (
-    -- Step 2: Clean deposits and extra fields using exact CSV headers
+    -- Step 2: Clean deposits and extra fields using exact CSV headers with explicit decimal scale
     SELECT
-        TRIM(ln."Loannumber"::varchar) AS loannumber,
+        TRIM(ln."Loannumber"::VARCHAR) AS loannumber,
         CAST(ln."Cut off date" AS DATE) AS cut_off_date,
-       
-        -- Deposits
-        COALESCE(NULLIF(TRIM(REPLACE(ln."Construction deposit"::varchar, ',', '.')), '')::numeric, 0) AS construction_deposit,
-        COALESCE(NULLIF(TRIM(REPLACE(ln."Sustainability deposit"::varchar, ',', '.')), '')::numeric, 0) AS sustainability_deposit,
-       
-        -- Extra LN 310 columns (notice the exact spacing and parentheses)
+
+        -- Deposits (preserve decimals)
+        COALESCE(
+            TRY_CAST(NULLIF(TRIM(REPLACE(ln."Construction deposit"::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)),
+            0::DECIMAL(18, 4)
+        ) AS construction_deposit,
+        COALESCE(
+            TRY_CAST(NULLIF(TRIM(REPLACE(ln."Sustainability deposit"::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)),
+            0::DECIMAL(18, 4)
+        ) AS sustainability_deposit,
+
+        -- Extra LN 310 columns
         ln."Guarantor type loan" AS guarantor_type_loan,
-        TRY_CAST(NULLIF(TRIM(REPLACE(ln."Latest loan to market value(Balance)"::varchar, ',', '.')), '') AS NUMERIC) AS latest_loan_to_market_value_balance,
-        TRY_CAST(NULLIF(TRIM(REPLACE(ln."Latest loan to income(Balance)"::varchar, ',', '.')), '') AS NUMERIC) AS latest_loan_to_income_balance,
-        TRY_CAST(NULLIF(TRIM(REPLACE(ln."Arrears amount"::varchar, ',', '.')), '') AS NUMERIC) AS arrears_amount
+        TRY_CAST(NULLIF(TRIM(REPLACE(ln."Latest loan to market value(Balance)"::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS latest_loan_to_market_value_balance,
+        TRY_CAST(NULLIF(TRIM(REPLACE(ln."Latest loan to income(Balance)"::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS latest_loan_to_income_balance,
+        TRY_CAST(NULLIF(TRIM(REPLACE(ln."Arrears amount"::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS arrears_amount
 
     FROM credit_risk_playground.pooldownload_ln_310_oct26 ln
     WHERE CAST(ln."Cut off date" AS DATE) = (SELECT target_date FROM report_dates)
@@ -676,15 +682,15 @@ clean_loan_level_data AS (
 pool_download_processed AS (
     SELECT
         -- Reconstruct loan_id by concatenating loannumber and loanpartnumber
-        TRIM(p."Loannumber"::varchar) || TRIM(p."Loanpartnumber"::varchar) AS join_loan_id,
-        
-        TRY_CAST(NULLIF(TRIM(REPLACE(p."Balance"::varchar, ',', '.')), '') AS NUMERIC) AS PR_balance,
-       
-        -- Depots toegewezen aan 1e leningdeel met PR_ prefix
-        CASE WHEN p.lp_rank = 1 THEN COALESCE(ln.construction_deposit, 0) ELSE 0 END AS PR_construction_deposit,
-        CASE WHEN p.lp_rank = 1 THEN COALESCE(ln.sustainability_deposit, 0) ELSE 0 END AS PR_sustainability_deposit,
+        TRIM(p."Loannumber"::VARCHAR) || TRIM(p."Loanpartnumber"::VARCHAR) AS join_loan_id,
 
-        -- Extra velden uit LN 310 met PR_ prefix
+        TRY_CAST(NULLIF(TRIM(REPLACE(p."Balance"::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS PR_balance,
+
+        -- Deposits assigned to 1st loan part with PR_ prefix
+        CASE WHEN p.lp_rank = 1 THEN COALESCE(ln.construction_deposit, 0::DECIMAL(18, 4)) ELSE 0::DECIMAL(18, 4) END AS PR_construction_deposit,
+        CASE WHEN p.lp_rank = 1 THEN COALESCE(ln.sustainability_deposit, 0::DECIMAL(18, 4)) ELSE 0::DECIMAL(18, 4) END AS PR_sustainability_deposit,
+
+        -- Extra fields from LN 310 with PR_ prefix
         ln.guarantor_type_loan AS PR_guarantor_type_loan,
         ln.latest_loan_to_market_value_balance AS PR_latest_loan_to_market_value_balance,
         ln.latest_loan_to_income_balance AS PR_latest_loan_to_income_balance,
@@ -692,19 +698,19 @@ pool_download_processed AS (
 
     FROM ranked_loan_parts p
     LEFT JOIN clean_loan_level_data ln
-        ON TRIM(p."Loannumber"::varchar) = ln.loannumber
+        ON TRIM(p."Loannumber"::VARCHAR) = ln.loannumber
        AND CAST(p."Cut off date" AS DATE) = ln.cut_off_date
 )
 
 -- Step 4: Join everything together
-SELECT 
+SELECT
     stg.*,
-    
+
     -- Extract and prefix V3 variables
     v3.pd AS CR_pd,
     v3.stage AS CR_stage,
     v3.dpd AS CR_dpd,
-    
+
     -- Extract and prefix processed pool variables
     pr.PR_balance,
     pr.PR_construction_deposit,
@@ -719,7 +725,7 @@ FROM base_selection stg
 -- Join to the IFRS9 V3 table for CR_ variables
 LEFT JOIN credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3 v3
     ON stg.loan_id = v3.instrument_id
-    AND v3.reportdate = (SELECT target_date FROM report_dates)
+   AND v3.reportdate = (SELECT target_date FROM report_dates)
 
 -- Join to the processed pool download data for PR_ variables
 LEFT JOIN pool_download_processed pr

@@ -582,4 +582,3 @@ SELECT * FROM credit_risk_playground.mrt_forbearance_records;
 
 
 
-

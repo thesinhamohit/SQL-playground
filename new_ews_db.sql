@@ -189,4 +189,3 @@ select * from credit_risk_playground.stg_mrt_fitch_ff_io_adjustment
     
     
     
-    
