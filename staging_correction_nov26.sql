@@ -281,7 +281,7 @@ LEFT JOIN insurance_status i
 
 
 WITH report_date AS (
-    SELECT '2026-09-30'::DATE AS calc_date
+    SELECT '2026-10-31'::DATE AS calc_date
 ),
 insurance_status AS (
     SELECT 
@@ -301,9 +301,25 @@ base_data AS (
         stage, 
         ifrs_stage_reason
     FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regreporting_v3
-    WHERE calc_date = '2026-09-30'
-      AND itemno IN ('5646035', '5585504', '5701637', '5483320', '5465521', '5554557', '5675038', '5571449', '5571081', '5697944', '5698565', '5698820', '5700048', '5712804', '5694251', '5693959', '5684697', '5683286', '5645625')
-    GROUP BY 
+    WHERE calc_date = '2026-10-31'
+      AND itemno IN (
+    '5395047',
+    '5418421',
+    '5421740',
+    '5473932',
+    '5551819',
+    '5583624',
+    '5593803',
+    '5615302',
+    '5627095',
+    '5642225',
+    '5663778',
+    '5668282',
+    '5689038',
+    '5690796',
+    '5693309'
+)
+      GROUP BY 
         1, 2, 3, 4
 )
 SELECT 

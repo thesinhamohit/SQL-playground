@@ -1419,4 +1419,182 @@ select * from credit_risk_playground.stg_mrt_neo_ifrs9_ecl_reporting_with_scenar
 where reporting_date = '2026-09-30'
 limit 100
 
+grant SELECT on credit_risk_playground.mrt_default_flags_temp to vladyslav_vasichkin_reader;
 
+
+
+select pool_cut_off_date, loan_identifier, left(loan_identifier, 7) as ln, property_identifier, loan_origination_date,
+borrower_identifier, account_status, valuation_amount, current_valuation_amount, current_valuation_type, original_valuation_type,
+original_loan_to_value, current_loan_to_value, original_balance, current_balance
+from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw 
+where 1=1
+and left(loan_identifier, 7) = '2295350'
+--and borrower_identifier = '5397737'
+order by 1
+
+
+
+
+select *, LEFT(loan_identifier, 7) as ln
+from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw 
+where pool_cut_off_date = '2026-11-30'
+and loan_origination_date::DATE > '2026-08-31'::DATE
+and loan_origination_date::DATE <= '2026-10-31'::DATE
+
+
+
+select stage, ifrs_stage_reason from credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
+where calc_date = '2026-10-31'
+and stage = 2
+group by 1,2
+
+
+select itemno, stage, pd, ifrs_stage_reason from credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
+WHERE calc_date = '2026-10-31'
+AND stage = 3
+group by 1,2,3,4
+order by 1,2,3,4
+
+
+select etl_updated from pooldownload_lp_310
+group by 1
+order by 1
+
+
+select * from public.mo_credit_check_credit_rule limit 10
+
+select distinct pool_cut_off_date 
+from credit_risk_playground.stg_mrt_rabobank_raw;
+where pool_cut_off_date = '2024-11-30'
+
+
+
+grant all on credit_risk_playground.stg_mrt_rabobank_raw to mohit_sinha_reader;
+
+
+SELECT etl_updated FROM public.neomortgages_climate_risk_assessment
+group by 1
+order by 1
+
+select * from public.neomortgages_climate_risk_assessment limit 100;
+
+SELECT
+    reportdate,
+    SUM(CASE WHEN CAST(instrument_id AS VARCHAR) LIKE '%-%' THEN 0 ELSE ecl END) AS neo_ecl,
+    SUM(CASE WHEN CAST(instrument_id AS VARCHAR) LIKE '%-%' THEN ecl ELSE 0 END) AS rabo_ecl,
+    SUM(ecl) AS total_ecl,
+    SUM(CASE WHEN CAST(instrument_id AS VARCHAR) LIKE '%-%' THEN 0 ELSE ead END) AS neo_ead,
+    SUM(CASE WHEN CAST(instrument_id AS VARCHAR) LIKE '%-%' THEN ead ELSE 0 END) AS rabo_ead,
+    SUM(ead) AS total_ead
+FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
+WHERE reportdate > '2025-05-31'
+GROUP BY 1
+ORDER BY 1
+LIMIT 100;
+
+
+WITH neo AS (
+    SELECT
+        CASE
+            WHEN LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            THEN LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10)::DATE
+        END AS cut_off_date,
+        SUM(
+            CASE
+                WHEN repayment_method = 1 THEN
+                    COALESCE(current_balance::FLOAT, 0) +
+                    CASE
+                        WHEN TRIM(CAST(retained_amount AS VARCHAR)) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                        THEN TRIM(CAST(retained_amount AS VARCHAR))::FLOAT
+                        ELSE 0
+                    END
+                ELSE 0
+            END
+        ) AS neo_balance_rm1,
+        SUM(
+            COALESCE(current_balance::FLOAT, 0) +
+            CASE
+                WHEN TRIM(CAST(retained_amount AS VARCHAR)) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                THEN TRIM(CAST(retained_amount AS VARCHAR))::FLOAT
+                ELSE 0
+            END
+        ) AS neo_total_balance
+    FROM credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+    WHERE LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+      AND LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10) >= '2025-05-01'
+    GROUP BY 1
+),
+rabo AS (
+    SELECT
+        CASE
+            WHEN LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            THEN LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10)::DATE
+        END AS cut_off_date,
+        SUM(CASE WHEN repayment_method = 1 THEN COALESCE(current_balance::FLOAT, 0) ELSE 0 END) AS rabo_balance_rm1,
+        SUM(COALESCE(current_balance::FLOAT, 0)) AS rabo_total_balance
+    FROM credit_risk_playground.stg_mrt_rabobank_raw
+    WHERE LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+      AND LEFT(TRIM(CAST(pool_cut_off_date AS VARCHAR)), 10) >= '2025-05-01'
+    GROUP BY 1
+)
+SELECT
+    LAST_DAY(ADD_MONTHS(COALESCE(n.cut_off_date, r.cut_off_date), 1)) AS report_date,
+    COALESCE(n.neo_balance_rm1, 0) AS neo_balance_rm1,
+    COALESCE(r.rabo_balance_rm1, 0) AS rabo_balance_rm1,
+    COALESCE(n.neo_balance_rm1, 0) + COALESCE(r.rabo_balance_rm1, 0) AS total_balance_rm1,
+    COALESCE(n.neo_total_balance, 0) AS neo_total_balance,
+    COALESCE(r.rabo_total_balance, 0) AS rabo_total_balance,
+    COALESCE(n.neo_total_balance, 0) + COALESCE(r.rabo_total_balance, 0) AS overall_total_balance
+FROM neo n
+FULL OUTER JOIN rabo r
+    ON n.cut_off_date = r.cut_off_date
+WHERE LAST_DAY(ADD_MONTHS(COALESCE(n.cut_off_date, r.cut_off_date), 1)) > '2025-05-31'::DATE
+ORDER BY
+    report_date;
+
+
+grant select on credit_risk_playground.stg_mrt_rabobank_raw to alfred_teye_reader;
+
+select payment_type, sum(current_balance), count(loan_identifier) 
+from credit_risk_playground.stg_mrt_rabobank_raw
+where pool_cut_off_date = '2026-08-31'
+--and repayment_method = 1
+group by 1
+
+
+
+select repayment_method, sum(current_balance), count(loan_identifier)
+from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+where pool_cut_off_date = '2026-08-31'
+group by 1
+
+
+select * from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw
+where pool_cut_off_date = '2026-08-31'
+and repayment_method = 1
+limit 100;
+
+SELECT loannumber, originalloanpartnumber, MAX(remainingdebtamount_cal) AS remainingdebtamount_cal 
+FROM mo_loan_application_in_process_loan_part 
+WHERE applicationindexnumber = 2 
+AND origin != 'Deactivated' 
+AND etl_updated::DATE = '2026-08-31' 
+and loannumber = 2173981
+GROUP BY loannumber, originalloanpartnumber
+group by 1,2
+
+
+
+SELECT *
+    FROM bo_loan_management_loan_part
+    WHERE etl_updated::DATE = '2026-08-31'::DATE
+    and nr_lnng = 2173981
+order by nr_lnng, nr_lnngdl
+
+select * from credit_risk_playground.stg_mrt_neo_esma_to_ecb_raw 
+where pool_cut_off_date = '2026-08-31'
+and LEFT(loan_identifier, 7) = '2173981'
+
+select * from credit_risk_playground.stg_mrt_neo_pipeline limit 100;
+
+select * from credit_risk_playground.stg_mrt_neo_pipeline_2025_10_07;

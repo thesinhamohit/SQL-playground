@@ -735,45 +735,245 @@ LEFT JOIN pool_download_processed pr
 
 
 
+
 select * from credit_risk_playground.pooldownload_lp_310_oct26 limit 100;
 
-select * from pooldownload_ln_310 where cut_off_date = '2026-09-30'
+select * from pooldownload_lp_310 where cut_off_date = '2026-11-30'
 
 drop table credit_risk_playground.pooldownload_lp_310_oct26;
 
 
-SELECT 
-    AVG(lgd) AS avg_lgd,
-    AVG(pd) AS avg_pd,
-    SUM(ecl) / NULLIF(SUM(ead), 0) AS ecl_to_ead_ratio,
-    SUM(ead) as tot_bal,
-    COUNT(DISTINCT itemno) AS distinct_itemno_count
-FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
-WHERE instrument_id IN (
-    '2170772104', '2170856104', '2173981103', '2174754104', '2175510103', 
-    '2179811103', '2185022102', '2199152103', '2200016102', '2203338102', 
-    '2206173102', '2206875107', '2209846102', '2210711104', '2210915103', 
-    '2216410106', '2216410107', '2221838102', '2223112106', '2224841101', 
-    '2224841102', '2233438104', '2233438105', '2239241107', '2240378102', 
-    '2241834102', '2243519102', '2243637104', '2243637105', '2243637106', 
-    '2244340102', '2246409102', '2247243102', '2248083102', '2251859107', 
-    '2251859108', '2252128102', '2252454108', '2252454109', '2256346105', 
-    '2257343104', '2263216103', '2263216104', '2268410101', '2269766101', 
-    '2269766102', '2269782103', '2269782104', '2270069102', '2270772107', 
-    '2274361106', '2275733105', '2275867101', '2275912103', '2276581102', 
-    '2277298103', '2283330106', '2285255107', '2285255108', '2286681104', 
-    '2288141104', '2288815102', '2289473103', '2290012101', '2292422101', 
-    '2292422102', '2292422103', '2292422104', '2292929104', '2296108101', 
-    '2296108102', '2296108103', '2296131105', '2296830102', '2299984101', 
-    '2299984102', '2300066101', '2300066102', '2300337101', '2300337102', 
-    '2303727101', '2303727102', '2303727103', '2303850101', '2304161101', 
-    '2304161102', '2317210107', '2317210109', '2320383105', '2320383106', 
-    '2320383107', '2320979106', '2320979107', '2321015103', '2332160106', 
-    '2332903103', '2334999102', '2334999103', '2334999104', '2334999105', 
-    '2337501103', '2337501104', '2342439103', '2342439104', '2342439105', 
-    '2342439106', '2345544105', '2345544107', '2345544108', '2345544109', 
-    '2345544110'
-)
-AND reportdate = '2026-10-31'; -- Uncomment this if you only want to measure against a specific point-in-time
 
+
+-- code with correct
+
+WITH report_dates AS (
+    -- Set the single report date here. All tables will use this exact date.
+    SELECT '2026-11-30'::DATE AS target_date
+),
+
+base_selection AS (
+    -- Replaces stg_pool_selection with the specific columns from the raw tape
+    SELECT
+        pool_cut_off_date,
+        loan_identifier AS loan_id, -- Aliased to link with V3 and PR downstream
+        borrower_identifier,
+        pool_identifier,
+        account_status,
+        arrears_balance,
+        number_months_in_arrears,
+        current_balance,
+        deposit_amount
+    FROM credit_risk_playground.stg_mrt_neo_esme_raw
+    WHERE pool_cut_off_date::DATE = (SELECT target_date FROM report_dates)
+      AND pool_identifier = '310'
+),
+
+ranked_loan_parts AS (
+    -- Step 1: Rank each loan part per main loan number
+    SELECT
+        lp.*,
+        ROW_NUMBER() OVER (
+            PARTITION BY lp.loannumber
+            ORDER BY lp.loanpartnumber ASC
+        ) AS lp_rank
+    FROM pooldownload_lp_310 lp
+    WHERE CAST(lp.cut_off_date AS DATE) = (SELECT target_date FROM report_dates)
+),
+
+clean_loan_level_data AS (
+    -- Step 2: Clean deposits and extra fields with explicit decimal scale
+    SELECT
+        TRIM(ln.loannumber::VARCHAR) AS loannumber,
+        CAST(ln.cut_off_date AS DATE) AS cut_off_date,
+
+        -- Deposits (preserve decimals)
+        COALESCE(
+            TRY_CAST(NULLIF(TRIM(REPLACE(ln.construction_deposit::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)),
+            0::DECIMAL(18, 4)
+        ) AS construction_deposit,
+        COALESCE(
+            TRY_CAST(NULLIF(TRIM(REPLACE(ln.sustainability_deposit::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)),
+            0::DECIMAL(18, 4)
+        ) AS sustainability_deposit,
+
+        -- Extra LN 310 columns
+        ln.guarantor_type_loan,
+        TRY_CAST(NULLIF(TRIM(REPLACE(ln.latest_loan_to_market_value_balance::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS latest_loan_to_market_value_balance,
+        TRY_CAST(NULLIF(TRIM(REPLACE(ln.latest_loan_to_income_balance::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS latest_loan_to_income_balance,
+        TRY_CAST(NULLIF(TRIM(REPLACE(ln.arrears_amount::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS arrears_amount
+
+    FROM pooldownload_ln_310 ln
+    WHERE CAST(ln.cut_off_date AS DATE) = (SELECT target_date FROM report_dates)
+),
+
+-- Step 3: Wrap the final output into a CTE and add the 'PR_' prefixes
+pool_download_processed AS (
+    SELECT
+        -- Reconstruct loan_id by concatenating loannumber and loanpartnumber
+        TRIM(p.loannumber::VARCHAR) || TRIM(p.loanpartnumber::VARCHAR) AS join_loan_id,
+
+        TRY_CAST(NULLIF(TRIM(REPLACE(p.balance::VARCHAR, ',', '.')), '') AS DECIMAL(18, 4)) AS PR_balance,
+
+        -- Deposits assigned to 1st loan part with PR_ prefix
+        CASE WHEN p.lp_rank = 1 THEN COALESCE(ln.construction_deposit, 0::DECIMAL(18, 4)) ELSE 0::DECIMAL(18, 4) END AS PR_construction_deposit,
+        CASE WHEN p.lp_rank = 1 THEN COALESCE(ln.sustainability_deposit, 0::DECIMAL(18, 4)) ELSE 0::DECIMAL(18, 4) END AS PR_sustainability_deposit,
+
+        -- Extra fields from LN 310 with PR_ prefix
+        ln.guarantor_type_loan AS PR_guarantor_type_loan,
+        ln.latest_loan_to_market_value_balance AS PR_latest_loan_to_market_value_balance,
+        ln.latest_loan_to_income_balance AS PR_latest_loan_to_income_balance,
+        ln.arrears_amount AS PR_arrears_amount
+
+    FROM ranked_loan_parts p
+    LEFT JOIN clean_loan_level_data ln
+        ON TRIM(p.loannumber::VARCHAR) = ln.loannumber
+       AND CAST(p.cut_off_date AS DATE) = ln.cut_off_date
+)
+
+-- Step 4: Join everything together
+SELECT
+    stg.*,
+
+    -- Extract and prefix V3 variables
+    v3.pd AS CR_pd,
+    v3.stage AS CR_stage,
+    v3.ifrs_stage_reason,
+    v3.dpd AS CR_dpd,
+
+    -- Extract and prefix processed pool variables
+    pr.PR_balance,
+    pr.PR_construction_deposit,
+    pr.PR_sustainability_deposit,
+    pr.PR_guarantor_type_loan,
+    pr.PR_latest_loan_to_market_value_balance,
+    pr.PR_latest_loan_to_income_balance,
+    pr.PR_arrears_amount
+
+FROM base_selection stg
+
+-- Join to the IFRS9 V3 table for CR_ variables
+LEFT JOIN credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3 v3
+    ON stg.loan_id = v3.instrument_id
+   AND v3.reportdate = (SELECT target_date FROM report_dates)
+
+-- Join to the processed pool download data for PR_ variables
+LEFT JOIN pool_download_processed pr
+    ON stg.loan_id = pr.join_loan_id;
+
+where v3.ifrs_stage_reason = 'Lifetime PD 3 times initial';
+
+
+select pool_cut_off_date, borrower_identifier,loan_identifier, baseline_ff, loan_term
+from credit_risk_playground.stg_mrt_neo_credit_risk_calculations_with_scenarios 
+where borrower_identifier IN (
+    '5395047',
+    '5418421',
+    '5443269',
+    '5465521',
+    '5481195',
+    '5483320',
+    '5496210',
+    '5571081',
+    '5573582',
+    '5584429',
+    '5595972',
+    '5712535'
+)
+and pool_cut_off_date > '2026-08-31'
+order by 1,2
+
+select reportdate, instrument_id, stage, ifrs_stage_reason, pd
+from credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
+where reportdate > '2026-09-30'
+and instrument_id IN (
+    '2179811103',
+    '2183599103',
+    '2194149105',
+    '2203338102',
+    '2209846102',
+    '2210711104',
+    '2216049108',
+    '2248083102',
+    '2252454108',
+    '2252454109',
+    '2257174102',
+    '2303727101',
+    '2303727102',
+    '2303727103',
+    '2337501103',
+    '2337501104'
+)
+
+WITH v3_metrics AS (
+    SELECT
+        CAST(ROUND(AVG(lgd)::DECIMAL(18, 6), 2) AS DECIMAL(18, 2)) AS avg_lgd,
+        CAST(ROUND(AVG(pd)::DECIMAL(18, 6), 2) AS DECIMAL(18, 2)) AS avg_pd,
+        CAST(ROUND((SUM(ecl)::DECIMAL(18, 6) / NULLIF(SUM(ead)::DECIMAL(18, 6), 0)), 2) AS DECIMAL(18, 2)) AS ecl_to_ead_ratio,
+        CAST(ROUND(SUM(ead)::DECIMAL(18, 6), 2) AS DECIMAL(18, 2)) AS tot_bal,
+        COUNT(DISTINCT itemno) AS distinct_itemno_count
+    FROM credit_risk_playground.stg_mrt_ifrs9_ecl_regReporting_V3
+    WHERE reportdate = '2026-11-30'
+      AND instrument_id IN (
+          '2170772104', '2170856104', '2173981103', '2174754104', '2175510103', '2181883102',
+          '2185022102', '2199152103', '2200016102', '2206173102', '2206875107', '2210848103',
+          '2210915103', '2216410106', '2216410107', '2221838102', '2223112106', '2224841101',
+          '2233438104', '2233438105', '2239241107', '2240378102', '2243519102', '2243637104',
+          '2243637105', '2243637106', '2244340102', '2246409102', '2247243102', '2251859107',
+          '2251859108', '2252128102', '2256346105', '2257343104', '2263216103', '2263216104',
+          '2267663104', '2268410101', '2269766101', '2269782103', '2269782104', '2270069102',
+          '2270772107', '2274361106', '2275733105', '2275867101', '2275912103', '2277298103',
+          '2283330106', '2284832103', '2284832104', '2285255107', '2285255108', '2286681104',
+          '2288141104', '2288815102', '2289473103', '2290012101', '2292422101', '2292422102',
+          '2292422103', '2292929104', '2296108101', '2296108102', '2296830102', '2299178104',
+          '2299802105', '2299802106', '2299802107', '2299984101', '2300066101', '2300066102',
+          '2300337101', '2300337102', '2303850101', '2304161101', '2304161102', '2317210107',
+          '2317210109', '2320383105', '2320383106', '2320383107', '2320979106', '2320979107',
+          '2321015103', '2332903103', '2334077104', '2334077105', '2334077106', '2334077107',
+          '2334077108', '2334077109', '2334999103', '2334999104', '2334999105', '2342439104',
+          '2342439105', '2342439106', '2344544105', '2344947104', '2344947105', '2344947106',
+          '2345544107', '2345544108', '2345544109', '2345544110', '2349114104', '2349114105',
+          '2349114106', '2349114107', '2349114108', '2349114109', '2349114110', '2350633104',
+          '2350633105', '2350633106'
+      )
+),
+esme_metrics AS (
+    SELECT
+        CAST(ROUND(AVG(current_loan_to_value)::DECIMAL(18, 6), 2) AS DECIMAL(18, 2)) AS cltv,
+        COUNT(DISTINCT loan_identifier_old) AS num_loans
+    FROM credit_risk_playground.stg_mrt_neo_esme_raw
+    WHERE pool_cut_off_date = '2026-10-31'
+      AND loan_identifier_old IN (
+          '2170772104', '2170856104', '2173981103', '2174754104', '2175510103', '2181883102',
+          '2185022102', '2199152103', '2200016102', '2206173102', '2206875107', '2210848103',
+          '2210915103', '2216410106', '2216410107', '2221838102', '2223112106', '2224841101',
+          '2233438104', '2233438105', '2239241107', '2240378102', '2243519102', '2243637104',
+          '2243637105', '2243637106', '2244340102', '2246409102', '2247243102', '2251859107',
+          '2251859108', '2252128102', '2256346105', '2257343104', '2263216103', '2263216104',
+          '2267663104', '2268410101', '2269766101', '2269782103', '2269782104', '2270069102',
+          '2270772107', '2274361106', '2275733105', '2275867101', '2275912103', '2277298103',
+          '2283330106', '2284832103', '2284832104', '2285255107', '2285255108', '2286681104',
+          '2288141104', '2288815102', '2289473103', '2290012101', '2292422101', '2292422102',
+          '2292422103', '2292929104', '2296108101', '2296108102', '2296830102', '2299178104',
+          '2299802105', '2299802106', '2299802107', '2299984101', '2300066101', '2300066102',
+          '2300337101', '2300337102', '2303850101', '2304161101', '2304161102', '2317210107',
+          '2317210109', '2320383105', '2320383106', '2320383107', '2320979106', '2320979107',
+          '2321015103', '2332903103', '2334077104', '2334077105', '2334077106', '2334077107',
+          '2334077108', '2334077109', '2334999103', '2334999104', '2334999105', '2342439104',
+          '2342439105', '2342439106', '2344544105', '2344947104', '2344947105', '2344947106',
+          '2345544107', '2345544108', '2345544109', '2345544110', '2349114104', '2349114105',
+          '2349114106', '2349114107', '2349114108', '2349114109', '2349114110', '2350633104',
+          '2350633105', '2350633106'
+      )
+)
+SELECT
+    v.avg_lgd,
+    v.avg_pd,
+    v.ecl_to_ead_ratio,
+    v.tot_bal,
+    v.distinct_itemno_count,
+    e.cltv,
+    e.num_loans
+FROM v3_metrics v
+CROSS JOIN esme_metrics e;
 
